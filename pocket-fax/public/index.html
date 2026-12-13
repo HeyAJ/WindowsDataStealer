@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pocket Fax</title>
+<meta name="description" content="Fax a PDF or photo from one phone to another. Dial the other phone's number, feed the page in, and watch it print out on their side.">
+<meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191917" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600&family=VT323&display=swap">
+<link rel="stylesheet" href="css/style.css">
+<script src="vendor/peerjs.min.js" defer></script>
+<script src="vendor/qrcode.js" defer></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+<header class="top">
+  <h1 class="mark">Pocket Fax</h1>
+  <button id="soundBtn" class="icon-btn" type="button" aria-pressed="true" aria-label="Sound">
+    <svg class="on" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>
+    <svg class="off" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9.5l5 5M22 9.5l-5 5"/></svg>
+  </button>
+</header>
+
+<section class="card" aria-label="Your fax line">
+  <div class="me">
+    <div class="me-num">
+      <span class="lbl">Your fax number</span>
+      <output id="myNum" class="num" aria-live="polite">··· ···</output>
+    </div>
+    <div class="me-actions">
+      <button id="qrBtn" class="pill ghost" type="button" disabled>QR code</button>
+      <button id="linkBtn" class="pill ghost" type="button" disabled>Copy link</button>
+    </div>
+  </div>
+
+  <form id="dialForm" class="dial" autocomplete="off" novalidate>
+    <label class="sr-only" for="dialIn">Fax number to dial</label>
+    <input id="dialIn" type="text" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="Dial the other phone" enterkeyhint="go" disabled>
+    <button id="dialBtn" class="pill" type="submit" disabled>Dial</button>
+  </form>
+
+  <div id="lineRow" class="line" hidden>
+    <span class="dot" aria-hidden="true"></span>
+    <span id="lineTxt">On the line</span>
+    <button id="hangBtn" class="pill ghost small" type="button">Hang up</button>
+  </div>
+</section>
+
+<p id="status" class="status" role="status" aria-live="polite"></p>
+
+<main id="stage" class="stage">
+  <div id="intake" class="intake">
+    <button id="feedBtn" class="feed-btn" type="button" aria-label="Choose a PDF or photo to fax">
+      <span class="ghost-sheet" aria-hidden="true"></span>
+      <span class="note n-feed" aria-hidden="true">Feed me a PDF<br>or a photo
+        <svg viewBox="0 0 44 50" fill="none" aria-hidden="true"><path d="M21 3c-9 9 9 15 2 27-2 4-3 9-2 15M12 37l9 9 8-10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+    </button>
+    <div id="inWin" class="in-win" aria-hidden="true"></div>
+    <input id="fileIn" type="file" multiple hidden>
+  </div>
+
+  <div id="machine" class="machine" data-led="off" aria-hidden="true">
+    <div class="shell"></div>
+    <div class="lid"><div class="slit"></div></div>
+    <div class="seam"></div>
+    <div class="lcd"><span id="lcd1">HELLO</span><span id="lcd2">WARMING UP</span></div>
+    <div class="start"></div>
+    <div class="led"></div>
+    <div class="keys"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="grille"></div>
+    <div class="badge">POCKET FAX<small>FX-58 · THERMAL</small></div>
+    <i class="screw" style="left:12px;top:36px"></i>
+    <i class="screw" style="right:12px;top:36px"></i>
+    <i class="screw" style="left:12px;top:206px"></i>
+    <i class="screw" style="right:12px;top:206px"></i>
+    <div class="teeth"></div>
+    <div class="mouth"><div id="head" class="head"></div></div>
+  </div>
+
+  <div id="out" class="out" role="button" tabindex="-1" aria-label="Printed fax. Tap to open it."></div>
+  <span id="tapNote" class="note n-tap" hidden aria-hidden="true">tap to<br>open it
+    <svg viewBox="0 0 60 40" fill="none" aria-hidden="true"><path d="M56 8C44 4 26 6 16 20c-3 4-5 9-6 14M4 26l6 9 8-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </span>
+
+  <div id="paperActions" class="paper-actions" hidden>
+    <button id="openBtn" class="pill" type="button">Open</button>
+    <button id="saveBtn" class="pill ghost" type="button">Save</button>
+    <button id="shareBtn" class="pill ghost" type="button" hidden>Share</button>
+    <button id="tearBtn" class="pill ghost" type="button">Tear off</button>
+  </div>
+  <div id="busyActions" class="paper-actions" hidden>
+    <button id="cancelTxBtn" class="pill ghost" type="button" hidden>Stop sending</button>
+    <button id="cancelRxBtn" class="pill ghost" type="button" hidden>Stop receiving</button>
+  </div>
+</main>
+
+<section id="report" class="report" hidden>
+  <h2>Activity report</h2>
+  <p class="hint">Received files live in this tab only. Save the ones you want to keep.</p>
+  <ol id="log" class="log"></ol>
+</section>
+
+<footer class="foot">
+  <p>Files go straight from phone to phone over an encrypted WebRTC line. No server stores them.</p>
+</footer>
+
+<dialog id="qrDlg" aria-labelledby="qrTitle">
+  <form method="dialog">
+    <h2 id="qrTitle">Scan to fax me</h2>
+    <p>Point the other phone's camera at this code. It opens Pocket Fax and dials you straight away, no typing.</p>
+    <div id="qrBox" class="qr"></div>
+    <p class="qr-num" id="qrNum"></p>
+    <div class="dlg-actions">
+      <button id="qrShare" class="pill ghost" type="button">Copy link</button>
+      <button class="pill" value="close">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="ringDlg" aria-labelledby="ringTitle">
+  <form method="dialog">
+    <span class="eyebrow">Incoming fax</span>
+    <h2 id="ringTitle">Call from <span id="ringFrom"></span></h2>
+    <p>Answer to let them print pages on this phone. You can hang up any time.</p>
+    <div class="dlg-actions">
+      <button id="declineBtn" class="pill ghost" type="button">Decline</button>
+      <button id="acceptBtn" class="pill" type="button" autofocus>Answer</button>
+    </div>
+  </form>
+</dialog>
+
+</body>
+</html>
