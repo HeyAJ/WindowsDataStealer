@@ -1,11 +1,13 @@
 // The phone line.
 //
-// 1. Each phone registers a 6-digit "fax number" with a signaling server (PeerJS).
+// 1. Each phone claims its fax ID (a username like "aditya") on a signaling server (PeerJS).
 //    The server only introduces the two phones; it never sees the files.
-// 2. Dialling opens a WebRTC data channel straight between the phones (DTLS-encrypted).
-// 3. Files go down that channel in 16 KB chunks with back-pressure, then get a SHA-256 check.
+// 2. Calling a fax ID opens a WebRTC data channel straight between the phones (DTLS-encrypted).
+// 3. Both phones prove who they are with their device keys (see identity.js) before anything is sent.
+// 4. Files go down the channel in 16 KB chunks with back-pressure, then get a SHA-256 check.
 //
 // Wire protocol on the channel: JSON text frames for control, binary frames for bytes.
+//   both sides first → {t:'hello', id, pub, nonce}, then {t:'proof', sig}
 //   {t:'accept'} | {t:'decline', why} | {t:'bye'}
 //   {t:'file', id, name, type, size, modified, pages, previewSize}  then previewSize bytes of PNG,
 //   then size bytes of file, then {t:'end', id, sha}
@@ -13,8 +15,14 @@
 //   either side → {t:'cancel', id, why}
 
 import { SIGNAL, ICE_SERVERS } from './config.js';
+import {
+  normId, isValidId, idProblem, fmtId, suggestId, loadIdentity, signProof, checkProof,
+  dtlsFingerprint, pinnedKey, rememberContact, replaceKey,
+} from './identity.js';
 
-const PREFIX = 'pocketfax-v1-';
+export { fmtId };
+
+const PREFIX = 'pocketfax-id-';
 const CHUNK = 16 * 1024;          // safe message size on every browser
 const READ_BLOCK = 1024 * 1024;   // read the file 1 MB at a time
 const HIGH_WATER = 1024 * 1024;   // pause when this much is queued in the channel…
@@ -23,13 +31,16 @@ const HASH_MAX = 256 * 1024 * 1024;
 const MAX_PREVIEW = 2 * 1024 * 1024;
 const DIAL_TIMEOUT = 40_000;
 const ANSWER_TIMEOUT = 60_000;
+const PROOF_TIMEOUT = 10_000;
 export const MAX_FILE = 1024 * 1024 * 1024; // 1 GB: received files are held in memory
+const TRUST_OK = new Set(['verified', 'new', 'unverified']);
 
-export const fmtNum = (n) => (n ? `${n.slice(0, 3)} ${n.slice(3)}` : '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const rand32 = () => crypto.getRandomValues(new Uint32Array(1))[0];
-const newNumber = () => String(100000 + (rand32() % 900000));
-const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const newToken = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const newId = newToken;
+
+function saveId(id) { try { localStorage.setItem('pf.faxid', id); } catch {} }
+function savedId() { try { return localStorage.getItem('pf.faxid') || ''; } catch { return ''; } }
 
 function cleanName(v) {
   const s = String(v ?? '').replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim().slice(0, 180);
@@ -50,10 +61,13 @@ export class Line extends EventTarget {
   constructor() {
     super();
     this.peer = null;
-    this.number = '';
-    this.token = newId();   // goes in the QR link: whoever scans it is answered automatically
+    this.faxId = '';
+    this.me = null;          // this phone's device key; null without HTTPS
+    this.token = newToken(); // goes in the QR link: whoever scans it is answered automatically
     this.conn = null;
     this.remote = '';
+    this.hs = null;          // identity handshake of the current call
+    this.trust = '';         // verified | new | unverified | approved
     this.state = 'starting'; // starting | idle | dialing | waiting | answering | ringing | connected
     this.online = false;     // connected to the signaling server
     this.rx = null;          // file coming in
@@ -62,6 +76,7 @@ export class Line extends EventTarget {
     this._timer = 0;
     this._retry = 0;
     addEventListener('pagehide', () => this.hangup(true));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this._reconnect(true); });
   }
 
   _emit(type, detail = {}) { this.dispatchEvent(new CustomEvent(type, { detail })); }
@@ -73,38 +88,61 @@ export class Line extends EventTarget {
 
   // ---------- switchboard ----------
 
+  /** Claim this phone's fax ID: the saved one, or a random suggestion on first visit. */
   async start() {
     if (!window.Peer) throw new Error('The connection library did not load. Check your internet and reload.');
-    let saved = '';
-    try { saved = localStorage.getItem('pf.number') || ''; } catch {}
-    let num = /^\d{6}$/.test(saved) ? saved : newNumber();
+    if (!this.me) this.me = await loadIdentity();
+    const saved = isValidId(savedId()) ? savedId() : '';
+    let id = saved || suggestId();
+    let note = '';
     for (let attempt = 0; ; attempt++) {
       try {
-        await this._register(num);
+        await this._register(id);
         break;
       } catch (err) {
-        if (err?.type !== 'unavailable-id' || attempt >= 5) throw err;
-        // Our usual number is still taken (a reload a moment ago, or another tab): wait, then pick a new one.
-        if (attempt < 2) await sleep(1500); else num = newNumber();
+        if (err?.type !== 'unavailable-id' || attempt >= 6) throw err;
+        if (id === saved && attempt < 2) { await sleep(1500); continue; } // our own ID, still held by a reload a moment ago
+        if (id === saved) note = `${fmtId(saved)} is open on another tab or phone right now, so this tab got a temporary fax ID.`;
+        id = suggestId();
       }
     }
-    if (!saved || num === saved) { try { localStorage.setItem('pf.number', num); } catch {} }
+    if (!saved) saveId(id);
     this.online = true;
     this._set('idle', '');
-    this._emit('ready', { number: this.number });
+    this._emit('ready', { id: this.faxId, fresh: !saved, note });
   }
 
-  _register(num) {
+  /** Switch to a new fax ID. Throws an Error with a friendly message if it can't. */
+  async rename(raw) {
+    const id = normId(raw);
+    const problem = idProblem(id);
+    if (problem) throw new Error(problem);
+    if (id === this.faxId) return;
+    if (this.conn) throw new Error('Hang up first, then change your fax ID.');
+    const old = this.peer;
+    try {
+      await this._register(id);
+    } catch (err) {
+      throw new Error(err?.type === 'unavailable-id' ? `${fmtId(id)} is taken right now. Try another.` : 'Couldn’t reach the switchboard. Try again.');
+    }
+    try { old?.destroy(); } catch {}
+    saveId(id);
+    this.online = true;
+    this._set('idle', '');
+    this._emit('ready', { id, renamed: true });
+  }
+
+  _register(id) {
     return new Promise((resolve, reject) => {
       const opts = { debug: 1, ...(SIGNAL || {}) };
       if (ICE_SERVERS) opts.config = { iceServers: ICE_SERVERS };
-      const peer = new window.Peer(PREFIX + num, opts);
+      const peer = new window.Peer(PREFIX + id, opts);
       const timer = setTimeout(() => fail(new Error('The switchboard did not answer.')), 20_000);
       const ok = () => {
         clearTimeout(timer);
         peer.off('error', fail);
         this.peer = peer;
-        this.number = num;
+        this.faxId = id;
         this._wire(peer);
         resolve();
       };
@@ -120,21 +158,21 @@ export class Line extends EventTarget {
     });
   }
 
+  // Every handler checks it still belongs to the current peer: after a rename the old one is destroyed.
   _wire(peer) {
-    peer.on('connection', (conn) => this._incoming(conn));
-    peer.on('error', (err) => this._peerError(err));
+    peer.on('connection', (conn) => { if (this.peer === peer) this._incoming(conn); else conn.close(); });
+    peer.on('error', (err) => { if (this.peer === peer) this._peerError(err); });
     peer.on('disconnected', () => {
+      if (this.peer !== peer || peer.destroyed) return;
       this.online = false;
       this._emit('signal', { online: false });
       this._reconnect();
     });
     peer.on('open', () => { // fires again after a successful reconnect
+      if (this.peer !== peer) return;
       this.online = true;
       this._retry = 0;
       this._emit('signal', { online: true });
-    });
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) this._reconnect(true);
     });
   }
 
@@ -144,7 +182,7 @@ export class Line extends EventTarget {
     if (!peer || peer.destroyed || !peer.disconnected) return;
     const wait = now ? 0 : Math.min(15_000, 1000 * 2 ** this._retry++);
     this._rt = setTimeout(() => {
-      if (peer.disconnected && !peer.destroyed) {
+      if (this.peer === peer && peer.disconnected && !peer.destroyed) {
         try { peer.reconnect(); } catch { this._reconnect(); }
       }
     }, wait);
@@ -153,7 +191,7 @@ export class Line extends EventTarget {
   _peerError(err) {
     const type = err?.type;
     if (type === 'peer-unavailable') {
-      if (this.state === 'dialing') this._end(`Nobody is on ${fmtNum(this.remote)} right now. Check the number, and keep Pocket Fax open on the other phone.`, true);
+      if (this.state === 'dialing') this._end(`Nobody is on ${fmtId(this.remote)} right now. Check the fax ID, and keep Pocket Fax open on the other phone.`, true);
       return;
     }
     if (['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected'].includes(type)) {
@@ -163,7 +201,7 @@ export class Line extends EventTarget {
       return;
     }
     if (type === 'unavailable-id') {
-      this._emit('error', { message: 'Your fax number was taken while you were offline. Reload to get a new one.' });
+      this._emit('error', { message: `Someone took ${fmtId(this.faxId)} while you were offline. Reload, or pick another fax ID.` });
       return;
     }
     if (type === 'browser-incompatible') {
@@ -180,38 +218,46 @@ export class Line extends EventTarget {
   // ---------- calls ----------
 
   dial(raw, token = '') {
-    const num = String(raw).replace(/\D/g, '');
-    if (!/^\d{6}$/.test(num)) return this._emit('error', { message: 'A fax number has 6 digits.' });
-    if (num === this.number) return this._emit('error', { message: 'That’s this phone’s own number. Dial the other phone.' });
+    const id = normId(raw);
+    const problem = idProblem(id);
+    if (problem) return this._emit('error', { message: problem });
+    if (id === this.faxId) return this._emit('error', { message: 'That’s this phone’s own fax ID. Enter the other phone’s.' });
     if (this.conn) return this._emit('error', { message: 'Hang up first.' });
     if (!this.peer || this.peer.disconnected) return this._emit('error', { message: 'No dial tone yet: still reaching the switchboard.' });
-    const conn = this.peer.connect(PREFIX + num, {
+    const conn = this.peer.connect(PREFIX + id, {
       reliable: true,
       serialization: 'raw',
-      metadata: { v: 1, from: this.number, k: String(token).slice(0, 32) },
+      metadata: { v: 2, from: this.faxId, k: String(token).slice(0, 32) },
     });
     if (!conn) return this._emit('error', { message: 'Could not place the call. Try again.' });
-    this._adopt(conn, num);
-    this._set('dialing', num);
+    this._adopt(conn, id);
+    this._set('dialing', id);
     conn.on('open', () => {
       if (this.conn !== conn || this.state !== 'dialing') return;
-      this._set('waiting', num);
+      this._set('waiting', id);
       clearTimeout(this._timer);
       this._timer = setTimeout(() => {
-        if (this.conn === conn && this.state === 'waiting') this._end(`${fmtNum(num)} didn’t answer.`, true);
+        if (this.conn === conn && this.state === 'waiting') this._end(`${fmtId(id)} didn’t answer.`, true);
       }, ANSWER_TIMEOUT);
+      const hs = this._handshake(conn);
+      hs.trust.then((result) => {
+        if (this.hs !== hs) return;
+        if (result === 'invalid') { this._end(`${fmtId(id)} failed the identity check. Hung up to keep your files safe.`, true); return; }
+        if (result === 'changed') { this._emit('trust-check', { id }); return; } // wait for the user's decision
+        this._maybeConnect();
+      });
     });
     this._timer = setTimeout(() => {
       if (this.conn === conn && this.state === 'dialing') {
-        this._end(`Couldn’t reach ${fmtNum(num)}. Some mobile networks block direct connections: try both phones on the same Wi-Fi.`, true);
+        this._end(`Couldn’t reach ${fmtId(id)}. Some mobile networks block direct connections: try both phones on the same Wi-Fi.`, true);
       }
     }, DIAL_TIMEOUT);
   }
 
   _incoming(conn) {
     const meta = conn.metadata || {};
-    if (conn.serialization !== 'raw' || meta.v !== 1) { conn.close(); return; }
-    const from = String(meta.from || '').replace(/\D/g, '').slice(0, 6);
+    const from = normId(meta.from);
+    if (conn.serialization !== 'raw' || meta.v !== 2 || !isValidId(from)) { conn.close(); return; }
     if (this.conn) { // line busy
       conn.on('open', () => {
         try { conn.send(JSON.stringify({ t: 'decline', why: 'busy' })); } catch {}
@@ -224,13 +270,22 @@ export class Line extends EventTarget {
     this._set('answering', from);
     conn.on('open', () => {
       if (this.conn !== conn) return;
-      if (auto) { this.accept(); return; }
-      this._set('ringing', from);
-      this._emit('ring', { from });
-      clearTimeout(this._timer);
-      this._timer = setTimeout(() => {
-        if (this.conn === conn && this.state === 'ringing') this.decline('missed');
-      }, ANSWER_TIMEOUT);
+      const hs = this._handshake(conn);
+      hs.trust.then((result) => {
+        if (this.conn !== conn || this.hs !== hs) return;
+        if (result === 'invalid') {
+          this.decline('unverified');
+          this._emit('error', { message: `A call claiming to be ${fmtId(from)} failed the identity check and was rejected.` });
+          return;
+        }
+        if (auto) { this.accept(); return; } // they scanned this phone's QR code just now
+        this._set('ringing', from);
+        this._emit('ring', { from, trust: result });
+        clearTimeout(this._timer);
+        this._timer = setTimeout(() => {
+          if (this.conn === conn && this.state === 'ringing') this.decline('missed');
+        }, ANSWER_TIMEOUT);
+      });
     });
     this._timer = setTimeout(() => { // the direct connection never came up
       if (this.conn === conn && !conn.open) this._end('', false);
@@ -252,8 +307,100 @@ export class Line extends EventTarget {
     });
   }
 
-  accept() {
-    if (!this.conn || (this.state !== 'ringing' && this.state !== 'answering')) return;
+  // ---------- who's on the other end ----------
+  // Both phones send hello (fax ID, public key, fresh challenge), then sign the other's challenge
+  // together with the DTLS fingerprints of this very connection. Result:
+  //   verified   – same device as last time        new        – first call with this fax ID
+  //   unverified – no HTTPS on one side, can't tell  changed    – a DIFFERENT device than last time
+  //   invalid    – the proof is forged: hang up
+
+  _handshake(conn) {
+    const hs = { conn, nonce: newToken() + newToken(), remotePub: null, fp: null, result: '', approved: false, accepted: false };
+    hs.trust = new Promise((r) => { hs.settle = (v) => { if (!hs.result) { hs.result = v; r(v); } }; });
+    hs.proofSent = new Promise((r) => { hs.sentProof = r; });
+    this.hs = hs;
+    this._send({ t: 'hello', id: this.faxId, pub: this.me?.spki || null, nonce: hs.nonce });
+    hs.timer = setTimeout(() => {
+      hs.sentProof();
+      hs.settle(pinnedKey(this.remote) ? 'changed' : 'unverified');
+    }, PROOF_TIMEOUT);
+    hs.trust.then(() => clearTimeout(hs.timer));
+    return hs;
+  }
+
+  _dtls(conn) {
+    const pc = conn.peerConnection;
+    return { local: dtlsFingerprint(pc?.localDescription?.sdp), remote: dtlsFingerprint(pc?.remoteDescription?.sdp) };
+  }
+
+  async _onHello(m) {
+    const hs = this.hs;
+    if (!hs || hs.gotHello) return;
+    hs.gotHello = true;
+    if (normId(m.id) !== this.remote) {
+      this._end(`The other phone didn’t identify as ${fmtId(this.remote)}. Hung up to be safe.`, true);
+      return;
+    }
+    hs.remotePub = typeof m.pub === 'string' && m.pub.length < 400 ? m.pub : null;
+    const d = this._dtls(hs.conn);
+    let sig = null;
+    if (this.me && typeof m.nonce === 'string' && d.local && d.remote) {
+      try {
+        sig = await signProof(this.me, { signer: this.faxId, verifier: this.remote, nonce: m.nonce.slice(0, 64), signerDtls: d.local, verifierDtls: d.remote });
+      } catch { sig = null; }
+    }
+    if (this.hs !== hs) return;
+    this._send({ t: 'proof', sig });
+    hs.sentProof();
+  }
+
+  async _onProof(m) {
+    const hs = this.hs;
+    if (!hs || !hs.gotHello || hs.gotProof) return;
+    hs.gotProof = true;
+    const pinned = pinnedKey(this.remote);
+    const d = this._dtls(hs.conn);
+    let result;
+    if (!this.me) {
+      result = 'unverified'; // this phone can't check without HTTPS
+    } else if (typeof m.sig !== 'string' || !hs.remotePub || !d.local || !d.remote) {
+      result = pinned ? 'changed' : 'unverified';
+    } else {
+      const fp = await checkProof(hs.remotePub, m.sig, { signer: this.remote, verifier: this.faxId, nonce: hs.nonce, signerDtls: d.remote, verifierDtls: d.local });
+      if (!fp) result = 'invalid';
+      else {
+        hs.fp = fp;
+        result = !pinned ? 'new' : pinned === fp ? 'verified' : 'changed';
+      }
+    }
+    if (this.hs === hs) hs.settle(result);
+  }
+
+  _maybeConnect() {
+    const hs = this.hs;
+    if (!hs || this.state !== 'waiting' || !hs.accepted || !hs.result) return;
+    if (!TRUST_OK.has(hs.result) && !hs.approved) return;
+    this._connected();
+  }
+
+  /** After the "different device" warning, the caller chose to trust the new device. */
+  trustRemote() {
+    const hs = this.hs;
+    if (!hs || hs.result !== 'changed') return;
+    hs.approved = true;
+    replaceKey(this.remote, hs.fp);
+    this._maybeConnect();
+  }
+
+  async accept() {
+    const hs = this.hs;
+    if (!this.conn || !hs || (this.state !== 'ringing' && this.state !== 'answering')) return;
+    if (hs.result === 'changed' && !hs.approved) { // answering a warned call means trusting the new device
+      hs.approved = true;
+      replaceKey(this.remote, hs.fp);
+    }
+    await hs.proofSent;
+    if (this.hs !== hs || !this.conn) return;
     this._send({ t: 'accept' });
     this._connected();
   }
@@ -279,14 +426,20 @@ export class Line extends EventTarget {
 
   _connected() {
     clearTimeout(this._timer);
+    const hs = this.hs;
+    this.trust = hs?.approved ? 'approved' : hs?.result || 'unverified';
+    rememberContact(this.remote, hs?.fp);
     this._set('connected', this.remote);
-    this._emit('connected', { remote: this.remote });
+    this._emit('connected', { remote: this.remote, trust: this.trust });
     this._pump();
   }
 
   _reset() {
     clearTimeout(this._timer);
     const { tx, rx } = this;
+    if (this.hs) clearTimeout(this.hs.timer);
+    this.hs = null;
+    this.trust = '';
     this.conn = null;
     this.rx = null;
     if (tx) { tx.reason = 'The line dropped.'; tx.hard = true; tx.cancelled = true; tx.fail?.(new Error(tx.reason)); }
@@ -323,17 +476,23 @@ export class Line extends EventTarget {
 
   _msg(m) {
     switch (m.t) {
+      case 'hello': this._onHello(m); break;
+      case 'proof': this._onProof(m); break;
       case 'accept':
-        if (this.state === 'waiting' || this.state === 'dialing') this._connected();
+        if (this.state === 'waiting' && this.hs) { this.hs.accepted = true; this._maybeConnect(); }
         break;
       case 'decline': {
-        const who = fmtNum(this.remote);
-        const why = { busy: `${who} is busy on another call.`, missed: `${who} didn’t answer.` }[m.why] || `${who} declined the call.`;
+        const who = fmtId(this.remote);
+        const why = {
+          busy: `${who} is busy on another call.`,
+          missed: `${who} didn’t answer.`,
+          unverified: `${who} couldn’t verify this phone and rejected the call.`,
+        }[m.why] || `${who} declined the call.`;
         this._end(why, true);
         break;
       }
       case 'bye':
-        this._end(`${fmtNum(this.remote)} hung up.`, false);
+        this._end(`${fmtId(this.remote)} hung up.`, false);
         break;
       case 'file': this._rxStart(m); break;
       case 'end': this._rxEnd(m); break;
@@ -349,7 +508,7 @@ export class Line extends EventTarget {
   }
 
   _rxStart(m) {
-    if (this.state !== 'connected') return;
+    if (this.state !== 'connected') { this._send({ t: 'cancel', id: String(m.id || '').slice(0, 40), why: 'not-ready' }); return; }
     if (this.rx) { const old = this.rx; this.rx = null; old.failed = true; this._emit('rx-fail', { rx: old, message: 'Interrupted.' }); }
     const id = String(m.id || '').slice(0, 40);
     const size = Number(m.size);
@@ -360,7 +519,7 @@ export class Line extends EventTarget {
     }
     if (size > MAX_FILE) {
       this._send({ t: 'cancel', id, why: 'too-big' });
-      this._emit('notice', { message: `${fmtNum(this.remote)} tried to send a file over 1 GB. That’s too big for a phone fax.` });
+      this._emit('notice', { message: `${fmtId(this.remote)} tried to send a file over 1 GB. That’s too big for a phone fax.` });
       return;
     }
     const rx = {
@@ -456,12 +615,16 @@ export class Line extends EventTarget {
       const rx = this.rx;
       this.rx = null;
       rx.failed = true;
-      this._emit('rx-fail', { rx, message: `${fmtNum(this.remote)} cancelled the fax.`, cancelled: true });
+      this._emit('rx-fail', { rx, message: `${fmtId(this.remote)} cancelled the fax.`, cancelled: true });
     }
     if (this.tx && m.id === this.tx.id) {
-      const why = { 'too-big': 'It’s too big for the other phone (1 GB max).', bad: 'The other phone rejected it as garbled.' }[m.why] || 'The other phone cancelled it.';
+      const why = {
+        'too-big': 'It’s too big for the other phone (1 GB max).',
+        bad: 'The other phone rejected it as garbled.',
+        'not-ready': 'The other phone wasn’t ready yet. Send it again.',
+      }[m.why] || 'The other phone cancelled it.';
       this.tx.reason = why;
-      this.tx.hard = m.why === 'too-big' || m.why === 'bad'; // a failure, not a choice
+      this.tx.hard = m.why in { 'too-big': 1, bad: 1, 'not-ready': 1 }; // a failure, not a choice
       this.tx.cancelled = true;
       this.tx.fail?.(Object.assign(new Error(why), { cancelled: !this.tx.hard }));
     }

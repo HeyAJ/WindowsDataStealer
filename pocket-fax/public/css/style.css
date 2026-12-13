@@ -75,7 +75,14 @@ button { font: inherit; }
 }
 .me { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .lbl { display: block; font-size: 12px; color: var(--muted); }
-.num { display: block; font: 38px/1 VT323, ui-monospace, Menlo, monospace; letter-spacing: .04em; white-space: nowrap; }
+.me-id { min-width: 0; flex: 1 1 180px; }
+.faxid { display: block; font: 34px/1.05 VT323, ui-monospace, Menlo, monospace; letter-spacing: .02em; overflow-wrap: anywhere; }
+.link-btn {
+  appearance: none; -webkit-appearance: none; border: 0; background: none; padding: 4px 2px; margin-left: 4px;
+  color: var(--ink); font: 600 12px/1 system-ui, -apple-system, sans-serif; text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
+.link-btn:disabled { opacity: .4; cursor: default; }
+.link-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 3px; }
 .me-actions { display: flex; gap: 6px; }
 
 .pill {
@@ -96,13 +103,14 @@ button { font: inherit; }
   outline: 2px solid var(--ink); outline-offset: 3px;
 }
 
-.dial { display: flex; gap: 8px; margin-top: 12px; }
+.dial { position: relative; display: flex; gap: 8px; margin-top: 12px; }
+.dial .at { position: absolute; left: 16px; top: 0; height: 50px; display: flex; align-items: center; font: 28px/1 VT323, ui-monospace, monospace; color: var(--muted); pointer-events: none; }
 .dial input {
   flex: 1; min-width: 0; height: 50px;
   border: 1.5px solid var(--line); border-radius: 999px;
   background: var(--bg); color: var(--ink);
-  font: 28px/1 VT323, ui-monospace, Menlo, monospace; letter-spacing: .08em;
-  padding: 0 18px;
+  font: 28px/1 VT323, ui-monospace, Menlo, monospace; letter-spacing: .03em;
+  padding: 0 16px 0 34px;
 }
 .dial input::placeholder { font: 15px/1 system-ui, -apple-system, sans-serif; letter-spacing: 0; color: var(--muted); }
 .dial input:disabled { opacity: .6; }
@@ -114,12 +122,42 @@ button { font: inherit; }
   border-radius: 999px; background: var(--bg);
 }
 .line .dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--ok); animation: pulse 1.6s ease-in-out infinite; }
-#lineTxt { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.line-who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.15; }
+.line-cap { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lineTxt { font: 21px/1.1 VT323, ui-monospace, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 5px rgba(47, 158, 91, .22); } }
 
 .status { min-height: 21px; margin: 10px 0 0; max-width: 380px; font-size: 13px; color: var(--muted); text-align: center; }
 .status.err { color: var(--bad); }
 .status.ok { color: var(--ok); }
+
+/* recent fax IDs: one tap to call */
+.recents { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.recents button {
+  appearance: none; -webkit-appearance: none; cursor: pointer;
+  min-height: 36px; padding: 0 12px; border-radius: 999px;
+  border: 1.5px solid var(--line); background: var(--bg); color: var(--ink);
+  font: 20px/1 VT323, ui-monospace, monospace;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.recents button:disabled { opacity: .45; cursor: default; }
+.recents button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.recents .tick { color: var(--ok); font: 700 13px/1 system-ui, sans-serif; }
+
+.trust-badge { font-weight: 700; color: var(--ok); }
+.trust-badge::before { content: '· '; color: var(--muted); font-weight: 400; }
+.trust-badge.warn { color: var(--bad); }
+.trust-line { font-weight: 600; }
+.trust-line.ok { color: var(--ok) !important; }
+.trust-line.warn { color: var(--bad) !important; }
+.eyebrow.warn { color: var(--bad); }
+
+.id-field { display: flex; align-items: center; gap: 2px; height: 52px; padding: 0 16px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--bg2); }
+.id-field span { font: 30px/1 VT323, ui-monospace, monospace; color: var(--muted); }
+.id-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: 30px/1 VT323, ui-monospace, monospace; }
+.id-field:focus-within { border-color: var(--ink); }
+.field-err { min-height: 20px; margin: 8px 4px 6px !important; font-size: 13px !important; color: var(--bad) !important; }
+.fine { font-size: 12px !important; }
 
 /* ---------- stage ---------- */
 .stage { position: relative; width: 320px; margin-top: 4px; }
@@ -367,11 +405,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 dialog h2 { margin: 4px 0 8px; font: 600 32px/1.05 Caveat, "Segoe Print", cursive; }
 dialog p { margin: 0 0 14px; font-size: 14px; color: var(--muted); }
 .eyebrow { font-size: 12px; font-weight: 600; color: var(--muted); }
-#ringFrom { font-family: VT323, ui-monospace, monospace; font-size: 36px; letter-spacing: .04em; }
+#ringFrom, #trustWho { font-family: VT323, ui-monospace, monospace; font-size: 34px; overflow-wrap: anywhere; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .qr { background: #fff; border-radius: 14px; padding: 10px; display: grid; place-items: center; }
 .qr svg { display: block; width: 100%; max-width: 250px; height: auto; }
-.qr-num { margin: 10px 0 14px !important; text-align: center; font: 34px/1 VT323, ui-monospace, monospace !important; color: var(--ink) !important; letter-spacing: .05em; }
+.qr-num { margin: 10px 0 14px !important; text-align: center; overflow-wrap: anywhere; font: 34px/1 VT323, ui-monospace, monospace !important; color: var(--ink) !important; letter-spacing: .05em; }
 
 @media (prefers-reduced-motion: reduce) {
   .machine.run, .machine.run .led, .machine[data-led="ring"] .led, .line .dot { animation: none; }

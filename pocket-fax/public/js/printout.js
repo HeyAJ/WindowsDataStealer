@@ -161,7 +161,6 @@ const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', '
 const pad2 = (n) => String(n).padStart(2, '0');
 export const clock = (d = new Date()) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 const stamp = (d) => `${pad2(d.getDate())} ${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(2)}  ${clock(d)}`;
-const spaced = (n) => (n ? `${n.slice(0, 3)} ${n.slice(3)}` : '');
 
 function perforation(x, y) {
   x.save();
@@ -240,9 +239,11 @@ export async function buildPrintout(file, { from = '', when = new Date(), maxPag
 
   // Header line, like the TTI strip a real fax prints at the top of every page.
   x.textAlign = 'left';
-  x.fillText(stamp(when), 0, 22);
+  const date = stamp(when);
+  x.fillText(date, 0, 22);
   x.textAlign = 'right';
-  x.fillText(from ? `FROM ${spaced(from)}` : 'POCKET FAX', DOTS, 22);
+  const room = DOTS - x.measureText(date).width - 14;
+  x.fillText(fit(x, from ? `FROM @${from.toUpperCase()}` : 'POCKET FAX', room), DOTS, 22);
   x.fillRect(0, 29, DOTS, 2);
 
   let y = HEADER;

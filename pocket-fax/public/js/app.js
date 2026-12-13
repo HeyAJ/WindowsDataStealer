@@ -1,11 +1,12 @@
-import { Line, fmtNum } from './link.js';
+import { Line, fmtId } from './link.js';
+import { normId, isValidId, idProblem, recentContacts, deviceCode } from './identity.js';
 import { Machine } from './machine.js';
 import { sound, buzz } from './sound.js';
 import { buildPrintout, decodePreview, toPng, copyCanvas, fmtSize, clock } from './printout.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  myNum: $('myNum'), qrBtn: $('qrBtn'), linkBtn: $('linkBtn'), soundBtn: $('soundBtn'),
+  myId: $('myId'), renameBtn: $('renameBtn'), recents: $('recents'), lineTrust: $('lineTrust'), qrBtn: $('qrBtn'), linkBtn: $('linkBtn'), soundBtn: $('soundBtn'),
   dialForm: $('dialForm'), dialIn: $('dialIn'), dialBtn: $('dialBtn'),
   lineRow: $('lineRow'), lineTxt: $('lineTxt'), hangBtn: $('hangBtn'),
   status: $('status'), feedBtn: $('feedBtn'), fileIn: $('fileIn'), out: $('out'), tapNote: $('tapNote'),
@@ -13,6 +14,10 @@ const ui = {
   busyActions: $('busyActions'), cancelTxBtn: $('cancelTxBtn'), cancelRxBtn: $('cancelRxBtn'),
   report: $('report'), log: $('log'),
   qrDlg: $('qrDlg'), qrBox: $('qrBox'), qrNum: $('qrNum'), qrShare: $('qrShare'),
+  idDlg: $('idDlg'), idForm: $('idForm'), idIn: $('idIn'), idErr: $('idErr'), idCode: $('idCode'), idTitle: $('idTitle'),
+  idEyebrow: $('idEyebrow'), idCancel: $('idCancel'), idSave: $('idSave'),
+  trustDlg: $('trustDlg'), trustWho: $('trustWho'), trustWho2: $('trustWho2'), trustOk: $('trustOk'), trustHang: $('trustHang'),
+  ringTrust: $('ringTrust'),
   ringDlg: $('ringDlg'), ringFrom: $('ringFrom'), acceptBtn: $('acceptBtn'), declineBtn: $('declineBtn'),
 };
 
@@ -36,7 +41,7 @@ function say(text, kind = '') {
 }
 
 function shareLink() {
-  return `${location.origin}${location.pathname}#dial=${line.number}&k=${line.token}`;
+  return `${location.origin}${location.pathname}#to=${line.faxId}&k=${line.token}`;
 }
 
 function el(tag, cls, text) {
@@ -61,16 +66,23 @@ async function copyText(text) {
 
 function render() {
   const s = line.state;
-  const who = fmtNum(line.remote);
+  const who = fmtId(line.remote);
   const connected = s === 'connected';
   ui.dialForm.hidden = connected;
   ui.lineRow.hidden = !connected;
-  ui.lineTxt.textContent = `On the line with ${who}`;
+  ui.lineTxt.textContent = who;
+  const badge = { verified: '✓ verified', new: 'new contact', approved: 'new device' }[line.trust] || '';
+  ui.lineTrust.hidden = !connected || !badge;
+  ui.lineTrust.textContent = badge;
+  ui.lineTrust.classList.toggle('warn', line.trust === 'approved');
+  ui.myId.textContent = line.faxId ? fmtId(line.faxId) : '@ · · ·';
+  ui.renameBtn.disabled = !line.faxId || s !== 'idle';
+  renderRecents();
   const calling = s === 'dialing' || s === 'waiting';
   ui.dialBtn.textContent = calling ? 'Cancel' : 'Dial';
   ui.dialBtn.disabled = !(s === 'idle' || calling) || !line.online && !calling;
   ui.dialIn.disabled = s !== 'idle';
-  ui.qrBtn.disabled = ui.linkBtn.disabled = !line.number;
+  ui.qrBtn.disabled = ui.linkBtn.disabled = !line.faxId;
   machine.led(s === 'ringing' || s === 'answering' ? 'ring' : connected || calling ? 'on' : line.online || s === 'starting' ? 'off' : 'err');
   lcdTick();
 }
@@ -87,7 +99,7 @@ function renderBusy() {
 function lcdTick() {
   renderBusy();
   const s = line.state;
-  const who = fmtNum(line.remote);
+  const who = fmtId(line.remote);
   const queued = line.outbox.length;
   const rx = line.rx;
   const tx = line.tx;
@@ -98,22 +110,44 @@ function lcdTick() {
     const p = tx.file.size ? Math.floor((tx.acked / tx.file.size) * 100) : 100;
     machine.lcd(`SENDING ${p}%`, tx.file.name);
   } else if (machine.moving.rx && printing) machine.lcd('PRINTING…', printing);
-  else if (s === 'starting') machine.lcd('PLEASE WAIT', 'GETTING A NUMBER');
+  else if (s === 'starting') machine.lcd('PLEASE WAIT', 'CLAIMING FAX ID');
   else if (s === 'dialing') machine.lcd('DIALING', who);
   else if (s === 'waiting') machine.lcd('RINGING…', who);
   else if (s === 'answering') machine.lcd('INCOMING…', who ? `FROM ${who}` : '');
   else if (s === 'ringing') machine.lcd('INCOMING CALL', `FROM ${who}`);
   else if (s === 'connected') machine.lcd('ON LINE', who);
   else if (!line.online) machine.lcd('NO DIAL TONE', 'RECONNECTING…');
-  else if (queued) machine.lcd(`${queued} DOC${queued > 1 ? 'S' : ''} LOADED`, 'DIAL A NUMBER');
-  else machine.lcd('READY', `NO. ${fmtNum(line.number)}`);
+  else if (queued) machine.lcd(`${queued} DOC${queued > 1 ? 'S' : ''} LOADED`, 'ENTER A FAX ID');
+  else machine.lcd('READY', fmtId(line.faxId));
 }
 setInterval(lcdTick, 200);
 
-ui.dialIn.addEventListener('input', () => {
-  const d = ui.dialIn.value.replace(/\D/g, '').slice(0, 6);
-  ui.dialIn.value = d.length > 3 ? `${d.slice(0, 3)} ${d.slice(3)}` : d;
-});
+// Keep what's typed a valid-looking fax ID: lower-case, no "@", spaces become "-".
+function tidyInput(input) {
+  const v = normId(input.value);
+  if (v !== input.value) input.value = v;
+}
+ui.dialIn.addEventListener('input', () => tidyInput(ui.dialIn));
+
+// One-tap calls to fax IDs this phone has talked to before (✓ = device key remembered).
+let recentsKey = '';
+function renderRecents() {
+  const list = line.faxId ? recentContacts(6).filter((c) => c.id !== line.faxId) : [];
+  const canCall = line.state === 'idle' && line.online;
+  const key = JSON.stringify([list, canCall]);
+  if (key === recentsKey) return;
+  recentsKey = key;
+  ui.recents.replaceChildren(...list.map(({ id, verified }) => {
+    const b = el('button', '', fmtId(id));
+    b.type = 'button';
+    b.disabled = !canCall;
+    b.setAttribute('aria-label', `Call ${fmtId(id)}${verified ? ', verified' : ''}`);
+    if (verified) b.append(el('span', 'tick', '✓'));
+    b.addEventListener('click', () => { sound.unlock(); ui.dialIn.value = id; placeCall(id); });
+    return b;
+  }));
+  ui.recents.hidden = !list.length || line.state === 'connected';
+}
 
 ui.dialForm.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -122,10 +156,14 @@ ui.dialForm.addEventListener('submit', (e) => {
   placeCall(ui.dialIn.value);
 });
 
-function placeCall(number, token = '') {
-  const digits = String(number).replace(/\D/g, '');
-  if (digits.length === 6 && digits !== line.number) machine.dial(digits);
-  line.dial(digits, token);
+// Phone keypad letters (ABC=2 … WXYZ=9), so dialling "aditya" plays and presses 2-3-4-8-9-2.
+const KEYPAD = { a: 2, b: 2, c: 2, d: 3, e: 3, f: 3, g: 4, h: 4, i: 4, j: 5, k: 5, l: 5, m: 6, n: 6, o: 6, p: 7, q: 7, r: 7, s: 7, t: 8, u: 8, v: 8, w: 9, x: 9, y: 9, z: 9 };
+function placeCall(raw, token = '') {
+  const id = normId(raw);
+  if (isValidId(id) && id !== line.faxId && line.state === 'idle') {
+    machine.dial([...id].map((ch) => (/[0-9]/.test(ch) ? ch : KEYPAD[ch] ?? '')).join('').slice(0, 16));
+  }
+  line.dial(id, token);
 }
 
 ui.hangBtn.addEventListener('click', () => line.hangup());
@@ -150,7 +188,7 @@ ui.qrBtn.addEventListener('click', () => {
   const url = shareLink();
   ui.qrBox.replaceChildren();
   ui.qrBox.insertAdjacentHTML('beforeend', qrSvg(url));
-  ui.qrNum.textContent = fmtNum(line.number);
+  ui.qrNum.textContent = fmtId(line.faxId);
   ui.qrDlg.showModal();
 });
 ui.qrShare.addEventListener('click', async () => {
@@ -170,8 +208,17 @@ function qrSvg(text) {
 
 // ---------- incoming calls ----------
 
+const RING_TRUST = {
+  verified: ['✓ Same device as your last call with them.', 'ok'],
+  new: ['First call from this fax ID.', ''],
+  unverified: ['Identity can’t be checked here (this page needs HTTPS).', ''],
+  changed: ['Careful: this fax ID is on a different device than last time. Only answer if you expected them.', 'warn'],
+};
 line.addEventListener('ring', ({ detail }) => {
-  ui.ringFrom.textContent = fmtNum(detail.from) || 'unknown';
+  ui.ringFrom.textContent = fmtId(detail.from) || 'unknown';
+  const [text, cls] = RING_TRUST[detail.trust] || ['', ''];
+  ui.ringTrust.textContent = text;
+  ui.ringTrust.className = `trust-line ${cls}`;
   if (!ui.ringDlg.open) ui.ringDlg.showModal();
   const ring = () => { sound.ring(); buzz([300, 200, 300]); };
   ring();
@@ -194,9 +241,66 @@ line.addEventListener('state', () => {
 line.addEventListener('connected', ({ detail }) => {
   sound.handshake();
   keepAwake(true);
+  if (ui.trustDlg.open) ui.trustDlg.close();
+  const who = fmtId(detail.remote);
   const loaded = line.outbox.length;
-  say(loaded ? `Connected to ${fmtNum(detail.remote)}. Sending…` : `Connected to ${fmtNum(detail.remote)}. Feed a PDF or photo into the machine.`, 'ok');
+  say(loaded ? `Connected to ${who}. Sending…` : `Connected to ${who}. Feed a PDF or photo into the machine.`, 'ok');
+  render();
   runIntake();
+});
+
+// The fax ID you called answered from a different device than last time.
+line.addEventListener('trust-check', ({ detail }) => {
+  ui.trustWho.textContent = fmtId(detail.id);
+  ui.trustWho2.textContent = fmtId(detail.id);
+  sound.error();
+  if (!ui.trustDlg.open) ui.trustDlg.showModal();
+  say(`Waiting for you: ${fmtId(detail.id)} is on a different device.`, 'err');
+});
+ui.trustOk.addEventListener('click', () => { ui.trustDlg.close(); say(`Trusted the new device for ${fmtId(line.remote)}. Waiting for them to answer…`); line.trustRemote(); });
+ui.trustHang.addEventListener('click', () => { ui.trustDlg.close(); line.hangup(); });
+ui.trustDlg.addEventListener('cancel', (e) => { e.preventDefault(); ui.trustDlg.close(); line.hangup(); });
+line.addEventListener('state', () => { if (ui.trustDlg.open && line.state !== 'waiting') ui.trustDlg.close(); });
+
+// ---------- your fax ID ----------
+
+function openIdDialog(first = false) {
+  ui.idTitle.textContent = first ? 'Pick your fax ID' : 'Change your fax ID';
+  ui.idEyebrow.textContent = first ? 'Welcome to Pocket Fax' : 'Your fax ID';
+  ui.idCancel.textContent = first ? 'Keep this one' : 'Cancel';
+  ui.idIn.value = line.faxId;
+  ui.idErr.textContent = '';
+  ui.idSave.disabled = false;
+  ui.idCode.hidden = !line.me;
+  ui.idCode.textContent = line.me
+    ? `This phone's device code is ${deviceCode(line.me.fp)}. Phones you fax remember it, and warn them if anyone else ever uses your fax ID.`
+    : '';
+  ui.idDlg.showModal();
+  ui.idIn.select();
+}
+ui.renameBtn.addEventListener('click', () => openIdDialog(false));
+ui.idCancel.addEventListener('click', () => ui.idDlg.close());
+ui.idIn.addEventListener('input', () => {
+  tidyInput(ui.idIn);
+  ui.idErr.textContent = ui.idIn.value.length >= 3 ? idProblem(ui.idIn.value) : '';
+});
+ui.idForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = normId(ui.idIn.value);
+  const problem = idProblem(id);
+  if (problem) { ui.idErr.textContent = problem; return; }
+  if (id === line.faxId) { ui.idDlg.close(); return; }
+  ui.idSave.disabled = true;
+  ui.idErr.textContent = '';
+  try {
+    await line.rename(id);
+    ui.idDlg.close();
+    say(`Your fax ID is now ${fmtId(id)}. Share it, or show your QR code.`, 'ok');
+  } catch (err) {
+    ui.idErr.textContent = err.message;
+  } finally {
+    ui.idSave.disabled = false;
+  }
 });
 
 line.addEventListener('hangup', ({ detail }) => {
@@ -231,12 +335,12 @@ function load(files) {
   for (const file of files) {
     // Each page gets its print-out drawn once: a canvas for this machine's intake,
     // and a PNG of the same image for the other phone's printer.
-    const art = buildPrintout(file, { from: line.number }).then(async ({ canvas, pages }) => ({ canvas, pages, blob: await toPng(canvas) }));
+    const art = buildPrintout(file, { from: line.faxId }).then(async ({ canvas, pages }) => ({ canvas, pages, blob: await toPng(canvas) }));
     art.catch(() => {});
     line.enqueue(file, art);
   }
   if (line.state !== 'connected') {
-    say(`${files.length > 1 ? `${files.length} files` : 'Page'} loaded. Now dial the other phone.`);
+    say(`${files.length > 1 ? `${files.length} files` : 'Page'} loaded. Now enter their fax ID and tap Dial.`);
     if (line.state === 'idle') ui.dialIn.focus({ preventScroll: true });
   }
   document.getElementById('intake').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -278,7 +382,7 @@ line.addEventListener('tx-done', ({ detail: { job } }) => {
   renderBusy();
   sound.done();
   const check = job.verified ? ' · checksum OK' : '';
-  say(`Sent ${job.file.name} to ${fmtNum(line.remote)}${check}.`, 'ok');
+  say(`Sent ${job.file.name} to ${fmtId(line.remote)}${check}.`, 'ok');
   logRow({ dir: 'tx', name: job.file.name, size: job.file.size, who: line.remote, note: job.verified ? 'OK · VERIFIED' : 'OK' });
 });
 line.addEventListener('tx-fail', ({ detail: { job, message, cancelled } }) => {
@@ -410,7 +514,7 @@ function logRow({ dir, name, size, who, note, bad = false, entry = null, retry =
     el('span', 'dir', dir === 'rx' ? 'RX' : 'TX'),
     el('span', 'name', name),
     el('span', 'time', clock()),
-    el('span', 'meta', `${fmtSize(size)} · ${dir === 'rx' ? 'from' : 'to'} ${fmtNum(who) || '—'} · ${note}`),
+    el('span', 'meta', `${fmtSize(size)} · ${dir === 'rx' ? 'from' : 'to'} ${fmtId(who) || '—'} · ${note}`),
   );
   const acts = el('span', 'acts');
   if (entry) {
@@ -467,24 +571,27 @@ addEventListener('pointerdown', () => sound.unlock(), { once: true, capture: tru
 // A QR scan opens a fresh tab, but a link tapped while the app is already open only changes the #hash.
 addEventListener('hashchange', () => {
   const invite = readHash();
-  if (!invite || !line.number) return;
+  if (!invite || !line.faxId) return;
   if (line.state !== 'idle') { say('Hang up first, then open the link again.', 'err'); return; }
-  if (invite.dial === line.number) return;
-  ui.dialIn.value = fmtNum(invite.dial);
-  placeCall(invite.dial, invite.k);
+  if (invite.to === line.faxId) return;
+  ui.dialIn.value = invite.to;
+  placeCall(invite.to, invite.k);
 });
 
+// Links look like  …/#to=aditya&k=<one-time token>
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
-  const dial = (p.get('dial') || '').replace(/\D/g, '');
+  const to = normId(p.get('to') || '');
   const k = (p.get('k') || '').replace(/[^a-f0-9]/g, '').slice(0, 32);
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-  return /^\d{6}$/.test(dial) ? { dial, k } : null;
+  return isValidId(to) ? { to, k } : null;
 }
 
 async function boot() {
   const invite = readHash();
   render();
+  let started = {};
+  line.addEventListener('ready', ({ detail }) => { started = detail; render(); }, { once: true });
   for (let attempt = 0; ; attempt++) {
     try {
       await line.start();
@@ -499,15 +606,17 @@ async function boot() {
       await new Promise((r) => setTimeout(r, Math.min(10_000, 2000 * (attempt + 1))));
     }
   }
-  ui.myNum.textContent = fmtNum(line.number);
   ui.dialIn.disabled = false;
   render();
-  if (invite && invite.dial !== line.number) {
-    ui.dialIn.value = fmtNum(invite.dial);
-    say(`Dialing ${fmtNum(invite.dial)} from the link…`);
-    placeCall(invite.dial, invite.k);
+  if (invite && invite.to !== line.faxId) {
+    ui.dialIn.value = invite.to;
+    say(`Calling ${fmtId(invite.to)} from the link…`);
+    placeCall(invite.to, invite.k);
+  } else if (started.fresh) {
+    say('Pick a fax ID people can remember, then share it.');
+    openIdDialog(true);
   } else {
-    say('Give the other phone your number or QR code, or dial theirs.');
+    say(started.note || 'Share your fax ID or QR code, or type theirs and tap Dial.', started.note ? 'err' : '');
   }
 }
 
