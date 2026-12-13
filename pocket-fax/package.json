@@ -1,18 +1,20 @@
 {
   "name": "pocket-fax",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Fax a PDF or photo from one phone to another, with a thermal-printer animation. Phone-to-phone over WebRTC.",
+  "description": "Fax PDFs and photos between phones by fax number, with a thermal-printer animation.",
   "license": "MIT",
-  "main": "server.js",
+  "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server/node.js",
+    "dev:cloudflare": "npx wrangler dev",
+    "deploy": "npx wrangler deploy",
+    "test": "node test/switchboard.test.mjs"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
-    "express": "^4.21.2",
-    "peer": "1.0.2"
+    "ws": "^8.18.3"
   }
 }

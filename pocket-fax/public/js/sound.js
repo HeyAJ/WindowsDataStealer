@@ -118,6 +118,13 @@ export const sound = {
 
   error() { tone([330], 0, 0.18, 0.04, 'triangle'); tone([262], 0.2, 0.26, 0.04, 'triangle'); },
 
+  // A contact just came online: a soft rising three-note chime.
+  online() {
+    tone([1047], 0, 0.12, 0.03);
+    tone([1319], 0.12, 0.12, 0.03);
+    tone([1568], 0.24, 0.22, 0.03);
+  },
+
   // Paper-feed motor: a low wobbling buzz plus stepper-motor ticks.
   motor(on) {
     if (on && !motor) {
@@ -159,5 +166,7 @@ export const sound = {
 };
 
 export function buzz(pattern) {
-  if (!muted && navigator.vibrate) { try { navigator.vibrate(pattern); } catch {} }
+  if (muted || !navigator.vibrate) return;
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return; // browsers refuse before a first tap
+  try { navigator.vibrate(pattern); } catch { /* not allowed */ }
 }

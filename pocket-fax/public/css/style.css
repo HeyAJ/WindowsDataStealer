@@ -1,6 +1,10 @@
 /* Pocket Fax — a skeuomorphic thermal fax machine, built from plain CSS boxes.
    Depth trick: stacked 1px box-shadows (1px,2px,3px…) fake an extruded plastic edge. */
 
+/* Self-hosted, Latin-only subsets (SIL Open Font License, see fonts/). */
+@font-face { font-family: Caveat; src: url(../fonts/caveat.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: VT323; src: url(../fonts/vt323.woff2) format("woff2"); font-display: swap; }
+
 :root {
   --bg: #f3f1ec;
   --bg2: #ffffff;
@@ -13,6 +17,7 @@
   --thermal: #2b2926;
   --ok: #2f9e5b;
   --bad: #c2412d;
+  --warn: #b7791f;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -26,6 +31,7 @@
     --btnink: #1c1b19;
     --ok: #4cc27c;
     --bad: #ff8a73;
+    --warn: #f0b44c;
     color-scheme: dark;
   }
 }
@@ -75,8 +81,11 @@ button { font: inherit; }
 }
 .me { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .lbl { display: block; font-size: 12px; color: var(--muted); }
-.me-id { min-width: 0; flex: 1 1 180px; }
-.faxid { display: block; font: 34px/1.05 VT323, ui-monospace, Menlo, monospace; letter-spacing: .02em; overflow-wrap: anywhere; }
+.me-num { min-width: 0; flex: 1 1 150px; }
+.faxnum { display: block; font: 44px/1 VT323, ui-monospace, Menlo, monospace; letter-spacing: .04em; white-space: nowrap; }
+.net-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; vertical-align: 1px; background: var(--muted); opacity: .5; }
+.net-dot.on { background: var(--ok); opacity: 1; }
+.net-dot.off { background: var(--bad); opacity: 1; }
 .link-btn {
   appearance: none; -webkit-appearance: none; border: 0; background: none; padding: 4px 2px; margin-left: 4px;
   color: var(--ink); font: 600 12px/1 system-ui, -apple-system, sans-serif; text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
@@ -104,13 +113,12 @@ button { font: inherit; }
 }
 
 .dial { position: relative; display: flex; gap: 8px; margin-top: 12px; }
-.dial .at { position: absolute; left: 16px; top: 0; height: 50px; display: flex; align-items: center; font: 28px/1 VT323, ui-monospace, monospace; color: var(--muted); pointer-events: none; }
 .dial input {
   flex: 1; min-width: 0; height: 50px;
   border: 1.5px solid var(--line); border-radius: 999px;
   background: var(--bg); color: var(--ink);
-  font: 28px/1 VT323, ui-monospace, Menlo, monospace; letter-spacing: .03em;
-  padding: 0 16px 0 34px;
+  font: 30px/1 VT323, ui-monospace, Menlo, monospace; letter-spacing: .06em;
+  padding: 0 18px;
 }
 .dial input::placeholder { font: 15px/1 system-ui, -apple-system, sans-serif; letter-spacing: 0; color: var(--muted); }
 .dial input:disabled { opacity: .6; }
@@ -124,40 +132,53 @@ button { font: inherit; }
 .line .dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--ok); animation: pulse 1.6s ease-in-out infinite; }
 .line-who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.15; }
 .line-cap { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#lineTxt { font: 21px/1.1 VT323, ui-monospace, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#lineNum { font: 24px/1.05 VT323, ui-monospace, Menlo, monospace; letter-spacing: .04em; white-space: nowrap; }
+.path { font-weight: 700; color: var(--muted); }
+.path::before { content: '· '; font-weight: 400; }
+.path.direct, .path.turn { color: var(--ok); }
+.path.relay { color: var(--warn); }
 @keyframes pulse { 50% { box-shadow: 0 0 0 5px rgba(47, 158, 91, .22); } }
 
 .status { min-height: 21px; margin: 10px 0 0; max-width: 380px; font-size: 13px; color: var(--muted); text-align: center; }
 .status.err { color: var(--bad); }
 .status.ok { color: var(--ok); }
 
-/* recent fax IDs: one tap to call */
-.recents { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.recents button {
+
+/* fax book: one tap to call; the dot is green while they have Pocket Fax open */
+.book { margin-top: 12px; }
+.book-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
   appearance: none; -webkit-appearance: none; cursor: pointer;
-  min-height: 36px; padding: 0 12px; border-radius: 999px;
+  min-height: 38px; padding: 0 12px 0 10px; border-radius: 999px;
   border: 1.5px solid var(--line); background: var(--bg); color: var(--ink);
-  font: 20px/1 VT323, ui-monospace, monospace;
-  display: inline-flex; align-items: center; gap: 5px;
+  font: 22px/1 VT323, ui-monospace, monospace; letter-spacing: .04em;
+  display: inline-flex; align-items: center; gap: 7px;
 }
-.recents button:disabled { opacity: .45; cursor: default; }
-.recents button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.recents .tick { color: var(--ok); font: 700 13px/1 system-ui, sans-serif; }
+.chip:disabled { opacity: .45; cursor: default; }
+.chip:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.chip .pres { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
+.chip.on .pres { background: var(--ok); box-shadow: 0 0 0 3px rgba(47, 158, 91, .18); }
+.chips.editing .chip { border-style: dashed; }
+.chip .x { display: none; font: 700 15px/1 system-ui, sans-serif; color: var(--bad); margin-left: 2px; }
+.chips.editing .chip .x { display: inline; }
 
-.trust-badge { font-weight: 700; color: var(--ok); }
-.trust-badge::before { content: '· '; color: var(--muted); font-weight: 400; }
-.trust-badge.warn { color: var(--bad); }
-.trust-line { font-weight: 600; }
-.trust-line.ok { color: var(--ok) !important; }
-.trust-line.warn { color: var(--bad) !important; }
-.eyebrow.warn { color: var(--bad); }
-
-.id-field { display: flex; align-items: center; gap: 2px; height: 52px; padding: 0 16px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--bg2); }
-.id-field span { font: 30px/1 VT323, ui-monospace, monospace; color: var(--muted); }
-.id-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: 30px/1 VT323, ui-monospace, monospace; }
-.id-field:focus-within { border-color: var(--ink); }
-.field-err { min-height: 20px; margin: 8px 4px 6px !important; font-size: 13px !important; color: var(--bad) !important; }
-.fine { font-size: 12px !important; }
+/* "is online" pop-up */
+.toast {
+  position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 20;
+  transform: translateX(-50%);
+  width: min(420px, calc(100% - 24px));
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 8px 8px 16px; border-radius: 999px;
+  background: var(--btn); color: var(--btnink);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .3);
+  animation: toast-in .25s ease-out;
+}
+.toast .pill { background: var(--btnink); color: var(--btn); }
+.toast-dot { width: 9px; height: 9px; border-radius: 50%; background: #3fd877; flex: none; }
+.toast-txt { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
+.toast-x { appearance: none; border: 0; background: none; color: inherit; font-size: 22px; line-height: 1; width: 32px; height: 32px; cursor: pointer; opacity: .7; }
+@keyframes toast-in { from { transform: translate(-50%, 20px); opacity: 0; } }
 
 /* ---------- stage ---------- */
 .stage { position: relative; width: 320px; margin-top: 4px; }
@@ -302,6 +323,10 @@ button { font: inherit; }
   background: radial-gradient(circle at 35% 30%, #fff, #b9b7af);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, .15), 1px 2px 2px rgba(0, 0, 0, .3);
 }
+.screw.s1 { left: 12px; top: 36px; }
+.screw.s2 { right: 12px; top: 36px; }
+.screw.s3 { left: 12px; top: 206px; }
+.screw.s4 { right: 12px; top: 206px; }
 .screw::after { content: ""; position: absolute; left: 1px; right: 1px; top: 3px; height: 1.5px; background: rgba(0, 0, 0, .4); transform: rotate(-30deg); }
 
 .teeth {
@@ -405,14 +430,14 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 dialog h2 { margin: 4px 0 8px; font: 600 32px/1.05 Caveat, "Segoe Print", cursive; }
 dialog p { margin: 0 0 14px; font-size: 14px; color: var(--muted); }
 .eyebrow { font-size: 12px; font-weight: 600; color: var(--muted); }
-#ringFrom, #trustWho { font-family: VT323, ui-monospace, monospace; font-size: 34px; overflow-wrap: anywhere; }
+#ringFrom { font-family: VT323, ui-monospace, monospace; font-size: 38px; letter-spacing: .04em; white-space: nowrap; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .qr { background: #fff; border-radius: 14px; padding: 10px; display: grid; place-items: center; }
 .qr svg { display: block; width: 100%; max-width: 250px; height: auto; }
 .qr-num { margin: 10px 0 14px !important; text-align: center; overflow-wrap: anywhere; font: 34px/1 VT323, ui-monospace, monospace !important; color: var(--ink) !important; letter-spacing: .05em; }
 
 @media (prefers-reduced-motion: reduce) {
-  .machine.run, .machine.run .led, .machine[data-led="ring"] .led, .line .dot { animation: none; }
+  .machine.run, .machine.run .led, .machine[data-led="ring"] .led, .line .dot, .toast { animation: none; }
   .sheet.fall { transition: opacity .2s; }
   .pill { transition: none; }
 }

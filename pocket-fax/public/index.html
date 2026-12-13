@@ -4,16 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Pocket Fax</title>
-<meta name="description" content="Fax a PDF or photo from one phone to another using just a fax ID. Type their fax ID, feed the page in, and watch it print out on their side.">
+<meta name="description" content="Fax a PDF or photo to another phone with its 6-digit fax number. Works across any network, and watches the page print out on their side.">
 <meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#191917" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600&family=VT323&display=swap">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="fonts/vt323.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/style.css">
-<script src="vendor/peerjs.min.js" defer></script>
-<script src="vendor/qrcode.js" defer></script>
+<link rel="modulepreload" href="js/line.js">
+<link rel="modulepreload" href="js/net.js">
+<link rel="modulepreload" href="js/machine.js">
 <script type="module" src="js/app.js"></script>
 </head>
 <body>
@@ -28,30 +29,36 @@
 
 <section class="card" aria-label="Your fax line">
   <div class="me">
-    <div class="me-id">
-      <span class="lbl">Your fax ID <button id="renameBtn" class="link-btn" type="button" disabled>Change</button></span>
-      <output id="myId" class="faxid" aria-live="polite">@ · · ·</output>
+    <div class="me-num">
+      <span class="lbl"><span id="netDot" class="net-dot" aria-hidden="true"></span>Your fax number</span>
+      <output id="myNum" class="faxnum" aria-live="polite">··· ···</output>
     </div>
     <div class="me-actions">
       <button id="qrBtn" class="pill ghost" type="button" disabled>QR code</button>
-      <button id="linkBtn" class="pill ghost" type="button" disabled>Copy link</button>
+      <button id="linkBtn" class="pill ghost" type="button" disabled>Share</button>
     </div>
   </div>
 
   <form id="dialForm" class="dial" autocomplete="off" novalidate>
-    <label class="sr-only" for="dialIn">Fax ID to send to</label>
-    <span class="at" aria-hidden="true">@</span>
-    <input id="dialIn" type="text" maxlength="25" placeholder="their fax ID" enterkeyhint="go"
-      autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" disabled>
+    <label class="sr-only" for="dialIn">Their fax number</label>
+    <input id="dialIn" type="text" inputmode="numeric" maxlength="7" placeholder="their fax number"
+      enterkeyhint="go" autocomplete="off" spellcheck="false">
     <button id="dialBtn" class="pill" type="submit" disabled>Dial</button>
   </form>
-  <div id="recents" class="recents" hidden></div>
+
+  <div id="book" class="book" hidden>
+    <div class="book-head">
+      <span class="lbl">Fax book</span>
+      <button id="editBook" class="link-btn" type="button" aria-pressed="false">Edit</button>
+    </div>
+    <div id="chips" class="chips"></div>
+  </div>
 
   <div id="lineRow" class="line" hidden>
     <span class="dot" aria-hidden="true"></span>
     <span class="line-who">
-      <span class="line-cap">On the line with <span id="lineTrust" class="trust-badge" hidden></span></span>
-      <span id="lineTxt"></span>
+      <span class="line-cap">On the line with <span id="pathBadge" class="path"></span></span>
+      <span id="lineNum"></span>
     </span>
     <button id="hangBtn" class="pill ghost small" type="button">Hang up</button>
   </div>
@@ -81,10 +88,7 @@
     <div class="keys"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <div class="grille"></div>
     <div class="badge">POCKET FAX<small>FX-58 · THERMAL</small></div>
-    <i class="screw" style="left:12px;top:36px"></i>
-    <i class="screw" style="right:12px;top:36px"></i>
-    <i class="screw" style="left:12px;top:206px"></i>
-    <i class="screw" style="right:12px;top:206px"></i>
+    <i class="screw s1"></i><i class="screw s2"></i><i class="screw s3"></i><i class="screw s4"></i>
     <div class="teeth"></div>
     <div class="mouth"><div id="head" class="head"></div></div>
   </div>
@@ -113,46 +117,23 @@
 </section>
 
 <footer class="foot">
-  <p>Files go straight from phone to phone over an encrypted WebRTC line. No server stores them.</p>
+  <p>Files go phone to phone, end-to-end encrypted. If a direct link can’t be made, they pass through the switchboard still encrypted. Nothing is stored.</p>
 </footer>
 
-<dialog id="idDlg" aria-labelledby="idTitle">
-  <form id="idForm" method="dialog" novalidate>
-    <span class="eyebrow" id="idEyebrow">Your fax ID</span>
-    <h2 id="idTitle">Pick your fax ID</h2>
-    <p>People send you faxes with this name, like a username. Letters, numbers, and - or _ between them, 3 to 24 characters.</p>
-    <label class="sr-only" for="idIn">Fax ID</label>
-    <div class="id-field"><span aria-hidden="true">@</span><input id="idIn" type="text" maxlength="25" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done"></div>
-    <p id="idErr" class="field-err" role="alert"></p>
-    <p class="fine" id="idCode" hidden></p>
-    <div class="dlg-actions">
-      <button id="idCancel" class="pill ghost" type="button">Cancel</button>
-      <button id="idSave" class="pill" type="submit">Save</button>
-    </div>
-  </form>
-</dialog>
-
-<dialog id="trustDlg" aria-labelledby="trustTitle">
-  <form method="dialog">
-    <span class="eyebrow warn">Identity check</span>
-    <h2 id="trustTitle"><span id="trustWho"></span> is on a different device</h2>
-    <p>This isn't the device you faxed as <b id="trustWho2"></b> before. That's normal if they changed phones or cleared their browser. Otherwise someone else may have taken the name.</p>
-    <p>Not sure? Hang up and ask them another way.</p>
-    <div class="dlg-actions">
-      <button id="trustHang" class="pill ghost" type="button">Hang up</button>
-      <button id="trustOk" class="pill" type="button">It's them, continue</button>
-    </div>
-  </form>
-</dialog>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden>
+  <span class="toast-dot" aria-hidden="true"></span>
+  <span id="toastTxt" class="toast-txt"></span>
+  <button id="toastBtn" class="pill small" type="button">Fax them</button>
+  <button id="toastClose" class="toast-x" type="button" aria-label="Dismiss">×</button>
+</div>
 
 <dialog id="qrDlg" aria-labelledby="qrTitle">
   <form method="dialog">
     <h2 id="qrTitle">Scan to fax me</h2>
-    <p>Point the other phone's camera at this code. It opens Pocket Fax and calls you straight away, no typing.</p>
+    <p>Point the other phone’s camera at this code. It opens Pocket Fax and connects straight away, no typing.</p>
     <div id="qrBox" class="qr"></div>
     <p class="qr-num" id="qrNum"></p>
     <div class="dlg-actions">
-      <button id="qrShare" class="pill ghost" type="button">Copy link</button>
       <button class="pill" value="close">Done</button>
     </div>
   </form>
@@ -162,11 +143,20 @@
   <form method="dialog">
     <span class="eyebrow">Incoming fax</span>
     <h2 id="ringTitle">Call from <span id="ringFrom"></span></h2>
-    <p id="ringTrust" class="trust-line"></p>
     <p>Answer to let them print pages on this phone. You can hang up any time.</p>
     <div class="dlg-actions">
       <button id="declineBtn" class="pill ghost" type="button">Decline</button>
       <button id="acceptBtn" class="pill" type="button" autofocus>Answer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="tabDlg" aria-labelledby="tabTitle">
+  <form method="dialog">
+    <h2 id="tabTitle">Open in another tab</h2>
+    <p>Your fax number is in use in another tab or window. Only one can be on the line at a time.</p>
+    <div class="dlg-actions">
+      <button id="useHereBtn" class="pill" type="button">Use it here</button>
     </div>
   </form>
 </dialog>

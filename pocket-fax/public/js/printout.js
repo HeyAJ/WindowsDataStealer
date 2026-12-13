@@ -157,10 +157,9 @@ function fit(x, text, width) {
   return `${text.slice(0, lo)}…`;
 }
 
-const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const pad2 = (n) => String(n).padStart(2, '0');
 export const clock = (d = new Date()) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-const stamp = (d) => `${pad2(d.getDate())} ${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(2)}  ${clock(d)}`;
+const fmtNum = (n) => (n && n.length === 6 ? `${n.slice(0, 3)} ${n.slice(3)}` : n || '');
 
 function perforation(x, y) {
   x.save();
@@ -169,82 +168,42 @@ function perforation(x, y) {
   x.restore();
 }
 
-function barcode(x, y, h, seed) {
-  let s = 0;
-  for (const ch of seed) s = (Math.imul(s, 31) + ch.charCodeAt(0)) >>> 0;
-  let px = 40;
-  while (px < DOTS - 40) {
-    s = (Math.imul(s, 1103515245) + 12345) >>> 0;
-    const w = 2 + ((s >>> 16) % 3) * 2;
-    if ((s >>> 8) & 1) x.fillRect(px, y, w, h);
-    px += w + 2;
-  }
-}
-
-// Cover sheet for files without a picture preview (Word files, zips, locked PDFs…).
-function drawCover(x, y, file, label, note) {
-  x.textAlign = 'center';
-  x.font = FONT(110);
-  x.fillText('FAX', DOTS / 2, y + 112);
-  x.font = FONT(26);
-  x.fillText(note || 'DOCUMENT ENCLOSED', DOTS / 2, y + 150);
-  x.textAlign = 'left';
-  x.font = FONT(24);
-  const rows = [['NAME', file.name || 'untitled'], ['TYPE', label], ['SIZE', fmtSize(file.size)]];
-  rows.forEach(([k, v], i) => {
-    const ry = y + 196 + i * 30;
-    x.fillText(k, 0, ry);
-    x.textAlign = 'right';
-    x.fillText(fit(x, v, DOTS - 90), DOTS, ry);
-    x.textAlign = 'left';
-  });
-  barcode(x, y + 290, 40, file.name || 'fax');
-}
-
 /**
+ * The page as it prints: a header strip with the sender's fax number, then the first pages
+ * of the PDF or the photo. No cover sheet. Files that can't be pictured (Word, zip, locked
+ * PDF…) print just their name and size.
  * file: a File, or { name, size, type } when only the details are known.
  * Returns a canvas DOTS wide; transparent where the paper shows.
  */
-export async function buildPrintout(file, { from = '', when = new Date(), maxPages = 2 } = {}) {
+export async function buildPrintout(file, { from = '', maxPages = 2 } = {}) {
   const kind = kindOf(file);
   let pages = [];
   let total = kind === 'pdf' ? 0 : 1;
-  let note = '';
   if (file instanceof Blob) {
     try {
       if (kind === 'pdf') ({ pages, total } = await renderPdf(file, maxPages));
       else if (kind === 'image') pages = [await renderImage(file)];
-    } catch (err) {
+    } catch {
       pages = [];
-      note = err?.name === 'PasswordException' ? 'LOCKED PDF' : 'NO PREVIEW';
     }
   }
   pages.forEach((p) => dither(p, kind === 'pdf'));
   if (document.fonts?.load) await document.fonts.load(FONT(22)).catch(() => {});
 
-  const label = kind === 'pdf' ? 'PDF' : kind === 'image' ? 'PHOTO' : ((file.name || '').split('.').pop() || 'FILE').toUpperCase().slice(0, 8);
-  const HEADER = 36;
+  const HEADER = 38;
   const GAP = 30;
-  const FOOTER = 70;
-  const cover = pages.length ? 0 : 340;
-  const more = kind === 'pdf' && total > pages.length && pages.length ? 36 : 0;
-  let h = HEADER + FOOTER + cover + more;
+  const SLIP = 74;
+  let h = HEADER + (pages.length ? 6 : SLIP);
   pages.forEach((p, i) => { h += p.height + (i ? GAP : 0); });
 
   const c = canvas(DOTS, h);
   const x = c.getContext('2d');
   x.fillStyle = INK_CSS;
   x.textBaseline = 'alphabetic';
-  x.font = FONT(22);
-
-  // Header line, like the TTI strip a real fax prints at the top of every page.
   x.textAlign = 'left';
-  const date = stamp(when);
-  x.fillText(date, 0, 22);
-  x.textAlign = 'right';
-  const room = DOTS - x.measureText(date).width - 14;
-  x.fillText(fit(x, from ? `FROM @${from.toUpperCase()}` : 'POCKET FAX', room), DOTS, 22);
-  x.fillRect(0, 29, DOTS, 2);
+  x.font = FONT(24);
+  x.fillText(from ? `FROM ${fmtNum(from)}` : 'POCKET FAX', 0, 23);
+  x.fillRect(0, 31, DOTS, 2);
 
   let y = HEADER;
   pages.forEach((p, i) => {
@@ -252,20 +211,12 @@ export async function buildPrintout(file, { from = '', when = new Date(), maxPag
     x.drawImage(p, 0, y);
     y += p.height;
   });
-  if (more) {
-    x.textAlign = 'center';
-    const n = total - pages.length;
-    x.fillText(`+ ${n} MORE PAGE${n === 1 ? '' : 'S'} IN THE FILE`, DOTS / 2, y + 26);
-    y += more;
+  if (!pages.length) {
+    x.font = FONT(28);
+    x.fillText(fit(x, file.name || 'untitled', DOTS), 0, y + 30);
+    x.font = FONT(22);
+    x.fillText(fmtSize(file.size), 0, y + 58);
   }
-  if (cover) { drawCover(x, y, file, label, note); y += cover; }
-
-  x.fillRect(0, y + 8, DOTS, 2);
-  x.textAlign = 'left';
-  x.font = FONT(22);
-  x.fillText(fit(x, file.name || 'untitled', DOTS), 0, y + 36);
-  const pagesTxt = kind === 'pdf' && total ? `${total} PAGE${total === 1 ? '' : 'S'}` : label;
-  x.fillText(`${pagesTxt}  ·  ${fmtSize(file.size)}`, 0, y + 62);
   return { canvas: c, pages: total, kind };
 }
 
@@ -279,14 +230,79 @@ export function copyCanvas(src) {
   return c;
 }
 
-// Turn the PNG preview the sender made back into a canvas. Anything odd → null.
+// ---------- the preview that travels to the other phone ----------
+// Thermal paper is pure black/white, so the picture is sent as 1 bit per dot, deflated:
+// "PF1" + version + width (u16) + height (u16) + deflate-raw(bits). That's 3–5× smaller than
+// a PNG of the same canvas, which matters on a slow line. Browsers without CompressionStream
+// send a PNG instead; the receiver accepts both.
+
+const MAGIC = [0x50, 0x46, 0x31, 1];
+const MAX_ROWS = 6000;
+const canDeflate = () => typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
+
+export async function encodePreview(c) {
+  if (!canDeflate() || c.width !== DOTS) return toPng(c);
+  const { width: w, height: h } = c;
+  const px = c.getContext('2d').getImageData(0, 0, w, h).data;
+  const row = w >> 3;
+  const bits = new Uint8Array(row * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) if (px[(y * w + x) * 4 + 3] > 127) bits[y * row + (x >> 3)] |= 0x80 >> (x & 7);
+  }
+  const packed = await new Response(new Blob([bits]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
+  const head = new Uint8Array(8);
+  head.set(MAGIC);
+  new DataView(head.buffer).setUint16(4, w);
+  new DataView(head.buffer).setUint16(6, h);
+  return new Blob([head, packed], { type: 'application/x-pocket-fax-preview' });
+}
+
+async function inflateLimited(bytes, expected) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const out = new Uint8Array(expected);
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (n + value.byteLength > expected) { reader.cancel().catch(() => {}); return null; } // not what it claimed
+    out.set(value, n);
+    n += value.byteLength;
+  }
+  return n === expected ? out : null;
+}
+
+// Turn the preview the sender made back into a canvas. Anything odd → null.
 export async function decodePreview(blob) {
-  if (!blob || blob.size === 0) return null;
+  if (!blob || blob.size < 8) return null;
   try {
-    const img = await decodeImage(blob);
+    const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+    if (MAGIC.every((b, i) => head[i] === b)) {
+      if (!canDeflate()) return null;
+      const d = new DataView(head.buffer);
+      const w = d.getUint16(4);
+      const h = d.getUint16(6);
+      if (w !== DOTS || !h || h > MAX_ROWS) return null;
+      const row = w >> 3;
+      const bits = await inflateLimited(await blob.slice(8).arrayBuffer(), row * h);
+      if (!bits) return null;
+      const c = canvas(w, h);
+      const x = c.getContext('2d');
+      const img = x.createImageData(w, h);
+      const px = img.data;
+      for (let y = 0; y < h; y++) {
+        for (let i = 0; i < w; i++) {
+          if (!(bits[y * row + (i >> 3)] & (0x80 >> (i & 7)))) continue;
+          const j = (y * w + i) * 4;
+          px[j] = INK[0]; px[j + 1] = INK[1]; px[j + 2] = INK[2]; px[j + 3] = 255;
+        }
+      }
+      x.putImageData(img, 0, 0);
+      return c;
+    }
+    const img = await decodeImage(blob); // PNG from a browser without CompressionStream
     const w = img.width || img.naturalWidth;
     const h = img.height || img.naturalHeight;
-    if (w !== DOTS || !h || h > 6000) { img.close?.(); return null; }
+    if (w !== DOTS || !h || h > MAX_ROWS) { img.close?.(); return null; }
     const c = canvas(w, h);
     c.getContext('2d').drawImage(img, 0, 0);
     img.close?.();
